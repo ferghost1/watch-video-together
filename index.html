@@ -1,7 +1,11 @@
+<!DOCTYPE html>
 <html>
   <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Watch Video Together</title>
     <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
-    <script src="https://cdn.pubnub.com/sdk/javascript/pubnub.4.27.4.js"></script>
+    <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
     <script
       type="text/javascript"
       src="https://cdnjs.cloudflare.com/ajax/libs/moment.js/2.24.0/moment.min.js"
@@ -15,10 +19,7 @@
 
   <body>
     <div id="host-inputs" class="container">
-      <div>Pub key <input type="text" id="pubKey" width="500" /></div>
-      <div>Sub key <input type="text" id="subKey" width="500" /></div>
-      <div>Uuid <input type="text" id="uuid" width="500" /></div>
-      <div>Channel name <input type="text" id="channel" width="500" /></div>
+      <div>Channel / Room ID <input type="text" id="channel" style="width: 300px" /></div>
       <div>
         Link film <input type="text" id="link-video" style="width: 500px" />
       </div>
@@ -28,22 +29,18 @@
       <div>
         <label for="addtional-time">Additional time with host</label>
         <input id="addtional-time" value="0" step="0.5" type="number" />
-        <button id="test-delay" onclick="testDelay()">Test Delay</button>
+        <button id="test-delay" onclick="testDelay()" type="button">Test Delay</button>
       </div>
       <div id="diff-time-container" class="container">
-        <label for="diff-time">Diff time</label>
-        <input id="diff-time" value="1000" type="number" />
-        <button id="set-diff-time" onclick="emitSetDiffTime()">
+        <label for="diff-time">Diff time (ms)</label>
+        <input id="diff-time" value="0" type="number" />
+        <button id="set-diff-time" onclick="emitSetDiffTime()" type="button">
           Set Diff Time
         </button>
       </div>
-      <div>
-        Host url:
-        <input type="text" id="host-url" style="width: 500px" />
-        <button id="set-host-url" onclick="emitHostUrl()">Set Host URL</button>
-      </div>
 
       <div id="url-container"></div>
+      <div id="peers-info"></div>
 
       <br />
 
@@ -59,13 +56,6 @@
         Sync Video
       </button>
       <input type="file" id="video-picker" accept="video/*" />
-      <!-- <button
-        id="sync-timestamp"
-        onclick="emitSyncServerTimestamp()"
-        type="button"
-      >
-        Sync timestamp
-      </button> -->
     </div>
 
     <div id="subscriber-inputs" class="container">
@@ -79,20 +69,20 @@
       <div id="subscribed-info"></div>
       <br />
       <div>
-        <span>Test Delay:</span>
+        <span>Test Delay (s):</span>
         <span id="delay-value"></span>
       </div>
     </div>
 
     <div id="standart-time-container" class="container">
-      <button onclick="createStandardDate()">Fetch Standard Date</button>
+      <button onclick="createStandardDate()" type="button">Fetch Standard Date</button>
       <div>
         <span>Milisecond Greater Than Server:</span>
         <span id="time-greater-than-server"></span>
       </div>
 
       <div>
-        <span>Request time:</span>
+        <span>Request time (ms):</span>
         <span id="request-time"></span>
       </div>
 
@@ -119,129 +109,41 @@
     <script type="text/javascript">
       let serverTimestamp = Date.now();
 
-      class WsConnection {
-        wsUrl = "wss://347skh56-8889.asse.devtunnels.ms/";
-        wsAction = {
-          SYNC_SERVER_TIMESTAMP: "SYNC_SERVER_TIMESTAMP",
-          HEART_BEAT: "HEART_BEAT",
-        };
-        wsConn;
-        retryTime = 0;
-        intervalPing = 0;
-
-        constructor() {
-          this.init();
-        }
-
-        async init() {
-          document.getElementById("action").innerText = `Connecting to ws.`;
-          this.connect();
-        }
-
-        async connect() {
-          this.wsConn = new WebSocket(
-            hostUrl?.replace("https", "wss") ||
-              "wss://wbxpc2b1-8889.asse.devtunnels.ms",
-          );
-
-          // retry until success
-          this.wsConn.onerror = (event) => {
-            if (event.target.readyState === WebSocket.CLOSED) {
-              document.getElementById("action").innerText = `Connect closed!`;
-
-              this.connect();
-            }
-          };
-
-          this.wsConn.onclose = (e) => {
-            console.log(`e.code, e.reason`, e.code, e.reason);
-            console.log(`e`, e);
-          };
-
-          this.wsConn.onopen = (msg) => {
-            console.log(`open`, msg);
-            document.getElementById("action").innerText = `
-              Connect success!
-              `;
-
-            this.handleAddEvent();
-          };
-        }
-
-        handleAddEvent() {
-          this.wsConn.onmessage = (msg) => {
-            console.log(`msg`, msg);
-            const { action, data } = JSON.parse(msg.data);
-            console.log(`action, data`, action, data);
-            switch (action) {
-              case this.wsAction.SYNC_SERVER_TIMESTAMP:
-                serverTimestamp = data.serverTimestamp;
-                createStandardDate();
-
-                document.getElementById("test").innerText = `
-              greater than sv: ${Date.now() - serverTimestamp}
-            `;
-                break;
-
-              default:
-                break;
-            }
-          };
-        }
-
-        syncServerTimestamp() {
-          if (this.wsConn.readyState !== WebSocket.OPEN) {
-            console.log(`Ws wasn't connected.`);
-          }
-
-          this.wsConn.send(
-            JSON.stringify({ type: this.wsAction.SYNC_SERVER_TIMESTAMP }),
-          );
-        }
-      }
-
       class StandardDate {
         serverTimestamp;
         localGreaterThanStandardInMs;
         isUseLocal;
 
         static calculateSendingTime(hostTime) {
-          const currentHostTime = Date.now() + diffTime;
+          if (typeof hostTime !== "number" || Number.isNaN(hostTime)) {
+            return 0;
+          }
+          const currentHostTime = Date.now() + Number(diffTime || 0);
           const sendingTime = currentHostTime - hostTime;
           document.getElementById("request-time").innerText = sendingTime;
-
-          console.log(`hostTime`, hostTime);
-          console.log(`diffTime`, diffTime);
-          console.log(`sendingTime`, sendingTime);
           return sendingTime;
         }
 
         constructor({ serverTimestamp, isUseLocal }) {
           this.serverTimestamp = serverTimestamp;
           this.isUseLocal = isUseLocal;
-
           this.init();
         }
 
         async init() {
           if (this.isUseLocal) {
-            console.log(`use local timestamp as standard`);
             this.localGreaterThanStandardInMs = 0;
             return;
           }
-
           this.syncTime();
         }
 
-        //  Get server time at any specific time on local
         getCurrentTime() {
-          // return this.standardTimestamp + Date.now() - this.createdAt;
           return Date.now() - this.localGreaterThanStandardInMs;
         }
 
         async syncTime() {
           this.localGreaterThanStandardInMs = Date.now() - this.serverTimestamp;
-
           document.getElementById("time-greater-than-server").innerText =
             this.localGreaterThanStandardInMs;
         }
@@ -255,44 +157,70 @@
         SEEK: "SEEK",
         TEST_DELAY: "TEST_DELAY",
         SET_DIFF_TIME: "SET_DIFF_TIME",
-        SET_HOST_URL: "SET_HOST_URL",
         SYNC_HOST_TIMESTAMP: "SYNC_HOST_TIMESTAMP",
       };
 
-      const hostEndpoint = {
-        GET_TIMESTAMP: "timestamp",
-        GET_GREATER_TIMESTAMP: "timestamp/greater-than-server",
+      const PEER_CONFIG = {
+        debug: 1,
+        config: {
+          iceServers: [
+            { urls: "stun:stun.l.google.com:19302" },
+            { urls: "stun:stun1.l.google.com:19302" },
+          ],
+        },
       };
 
-      var pubnub;
-      var interval;
+      let peer = null;
+      const connections = new Set();
+      let hostConn = null;
 
-      let channel;
-      let linkVideo;
-      let pubKey;
-      let subKey;
-      let uuid;
+      let channel = "";
       let standardDate;
-      let standardDateInterval;
-      let diffTime;
-      let hostUrl;
-      let wsClient;
+      let diffTime = 0;
 
       const queryStr = new URLSearchParams(window.location.search);
       const isHost = !!queryStr.get("host");
 
-      let subscribed = false;
       const hls = Hls.isSupported()
         ? new Hls({
-            maxMaxBufferLength: 90, // Allow 1.5 minutes of buffer
-            maxBufferLength: 90, // Set buffer retention to 1.5 minutes
+            maxMaxBufferLength: 90,
+            maxBufferLength: 90,
             startFragPrefetch: true,
             fragLoadingMaxRetry: 10,
             fragLoadingRetryDelay: 700,
           })
         : null;
 
-      init();
+      function generateRoomId() {
+        return "wvt-" + Math.random().toString(36).slice(2, 10);
+      }
+
+      function sanitizePeerId(raw) {
+        const cleaned = String(raw || "")
+          .trim()
+          .replace(/[^A-Za-z0-9_-]/g, "");
+        return cleaned || generateRoomId();
+      }
+
+      function setActionStatus(text) {
+        const el = document.getElementById("action");
+        if (el) el.innerText = text;
+      }
+
+      function updatePeersInfo() {
+        const el = document.getElementById("peers-info");
+        if (el) {
+          el.innerText = `Connected subscribers: ${connections.size}`;
+        }
+      }
+
+      function broadcast(message) {
+        for (const conn of connections) {
+          if (conn.open) {
+            conn.send(message);
+          }
+        }
+      }
 
       function createStandardDate() {
         standardDate = new StandardDate({
@@ -303,310 +231,302 @@
 
       let isHostEventAdded = false;
       function init() {
-        document
-          .getElementById("video-picker")
-          .addEventListener("change", (event) => {
+        const picker = document.getElementById("video-picker");
+        if (picker) {
+          picker.addEventListener("change", (event) => {
             const file = event.target.files[0];
             const videoPlayer = document.getElementById("video");
             if (!file) return;
 
-            // Optional: Revoke the old object URL to prevent memory leaks if the user selects multiple files in one session
             if (videoPlayer.src && videoPlayer.src.startsWith("blob:")) {
               URL.revokeObjectURL(videoPlayer.src);
             }
 
-            // Generate the internal blob URL mapping to the local file
             const objectUrl = URL.createObjectURL(file);
-
-            // Assign to the video tag
             videoPlayer.src = objectUrl;
             if (!isHostEventAdded) {
               addHostEvent();
               isHostEventAdded = true;
             }
           });
+        }
 
-        hostUrl = localStorage.getItem("hostUrl");
-        // wsClient = new WsConnection();
         createStandardDate();
 
         if (isHost) {
-          document.getElementById("pubKey").value =
-            localStorage.getItem("pubKey");
-          document.getElementById("subKey").value =
-            localStorage.getItem("subKey");
-          document.getElementById("uuid").value =
-            localStorage.getItem("uuid") || Math.random().toString(36);
-          document.getElementById("channel").value =
-            localStorage.getItem("channel") || Math.random().toString(36);
+          const savedChannel = localStorage.getItem("channel");
+          document.getElementById("channel").value = savedChannel
+            ? sanitizePeerId(savedChannel)
+            : generateRoomId();
           document.getElementById("link-video").value =
             localStorage.getItem("linkVideo") ||
             "http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4";
           document.getElementById("link-sync").value =
             localStorage.getItem("linkSync") ?? "";
-          document.getElementById("diff-time").value =
-            localStorage.getItem("diffTime") || 0;
-          document.getElementById("host-url").value = hostUrl;
+          diffTime = Number(localStorage.getItem("diffTime")) || 0;
+          document.getElementById("diff-time").value = diffTime;
 
           document.getElementById("subscriber-inputs").remove();
         } else {
-          // for client
           document.getElementById("host-inputs").remove();
-          diffTime = localStorage.getItem("diffTime") || 0;
+          diffTime = Number(localStorage.getItem("diffTime")) || 0;
         }
-      }
-
-      function connectServer(data) {
-        pubnub = new PubNub({
-          publishKey: data.pubKey,
-          subscribeKey: data.subKey,
-          uuid: data.uuid,
-        });
       }
 
       function makeChannel() {
-        channel = document.getElementById("channel").value;
-        pubKey = document.getElementById("pubKey").value;
-        subKey = document.getElementById("subKey").value;
-        uuid = document.getElementById("uuid").value;
-
-        localStorage.setItem("pubKey", pubKey);
-        localStorage.setItem("subKey", subKey);
-        localStorage.setItem("uuid", uuid);
+        const rawChannel = document.getElementById("channel").value;
+        channel = sanitizePeerId(rawChannel);
+        document.getElementById("channel").value = channel;
         localStorage.setItem("channel", channel);
 
-        const pubnubConfig = { pubKey, subKey, uuid };
-        connectServer(pubnubConfig);
+        if (peer) {
+          peer.destroy();
+          connections.clear();
+          updatePeersInfo();
+        }
 
-        const host = location.href.replace(location.search, "");
-        const link = `${host}?pubKey=${pubKey}&subKey=${subKey}&uuid=${uuid}&channel=${channel}`;
-        document.getElementById("url-container").innerText = link;
+        setActionStatus(`Creating PeerJS room "${channel}"...`);
+        peer = new Peer(channel, PEER_CONFIG);
+
+        peer.on("open", (id) => {
+          setActionStatus(`Host ready (room: ${id})`);
+          const base = location.href.replace(location.search, "");
+          const link = `${base}?channel=${encodeURIComponent(id)}`;
+          const urlContainer = document.getElementById("url-container");
+          urlContainer.innerHTML = "";
+          const anchor = document.createElement("a");
+          anchor.href = link;
+          anchor.target = "_blank";
+          anchor.innerText = link;
+          urlContainer.appendChild(anchor);
+          updatePeersInfo();
+        });
+
+        peer.on("connection", (conn) => {
+          conn.on("open", () => {
+            connections.add(conn);
+            updatePeersInfo();
+            setActionStatus(`Subscriber connected (${conn.peer})`);
+            conn.send({
+              type: eventType.SET_DIFF_TIME,
+              diffTime: Number(document.getElementById("diff-time").value) || 0,
+            });
+          });
+
+          conn.on("close", () => {
+            connections.delete(conn);
+            updatePeersInfo();
+          });
+
+          conn.on("error", (err) => {
+            console.error("Peer connection error:", err);
+            connections.delete(conn);
+            updatePeersInfo();
+          });
+        });
+
+        peer.on("error", (err) => {
+          console.error("PeerJS host error:", err);
+          setActionStatus(`PeerJS error: ${err.type || err.message}`);
+        });
       }
 
       function handleCreateVideo() {
-        if (!pubnub) {
-          console.log(`missing pubnub`);
+        if (!peer || peer.destroyed) {
+          setActionStatus("Click Create Channel first.");
           return;
         }
 
-        const inputSrc = document.getElementById("link-video").value;
+        const inputSrc = document.getElementById("link-video").value.trim();
+        if (!inputSrc) return;
         localStorage.setItem("linkVideo", inputSrc);
 
         let src = inputSrc;
-        const inputSrcOrigin = new URL(inputSrc).origin;
-        if (
-          inputSrcOrigin.includes(`qnguyen-dev.work`) ||
-          inputSrcOrigin.includes(`devtunnels.ms`)
-        ) {
-          src = inputSrc.replace(inputSrcOrigin, "http://localhost:8889");
-        }
+        try {
+          const inputSrcOrigin = new URL(inputSrc).origin;
+          if (
+            inputSrcOrigin.includes("qnguyen-dev.work") ||
+            inputSrcOrigin.includes("devtunnels.ms")
+          ) {
+            src = inputSrc.replace(inputSrcOrigin, "http://localhost:8889");
+          }
+        } catch (_) {}
 
         makeVideoTag(src);
         addHostEvent();
+        isHostEventAdded = true;
       }
 
       function handleSyncVideo() {
-        const videoSrc = document.getElementById("link-sync").value;
+        const videoSrc = document.getElementById("link-sync").value.trim();
         emitSetDiffTime();
         localStorage.setItem("linkSync", videoSrc);
 
-        pubnub.publish({
-          channel: channel,
-          message: {
-            type: eventType.SYNC_VIDEO,
-            src: videoSrc,
-          },
+        broadcast({
+          type: eventType.SYNC_VIDEO,
+          src: videoSrc,
         });
+      }
+
+      function handleIncomingMessage(message) {
+        if (!message || !message.type) return;
+
+        const video = document.getElementById("video");
+        const hostPlayingTime = message.playingTime;
+        const hostLocalTimestamp = message.localTimestamp;
+
+        const sendingTime = StandardDate.calculateSendingTime(hostLocalTimestamp);
+        const shouldPlayingTime =
+          typeof hostPlayingTime === "number"
+            ? hostPlayingTime + sendingTime / 1000
+            : 0;
+
+        switch (message.type) {
+          case eventType.TEST_DELAY: {
+            const delayMs = Date.now() - (message.localTimestamp || message.timestamp || Date.now());
+            document.getElementById("delay-value").innerText = (delayMs / 1000).toFixed(3);
+            break;
+          }
+
+          case eventType.SYNC_VIDEO:
+            if (message.src) {
+              makeVideoTag(message.src);
+            }
+            break;
+
+          case eventType.PLAY:
+            if (!video) break;
+            video.currentTime = shouldPlayingTime;
+            video.play().catch((err) => {
+              console.warn("Autoplay blocked:", err);
+              setActionStatus("Tap Play once to allow synced playback.");
+            });
+            break;
+
+          case eventType.SEEK:
+            if (!video) break;
+            video.currentTime = video.paused ? hostPlayingTime : shouldPlayingTime;
+            break;
+
+          case eventType.PAUSE:
+            if (!video) break;
+            video.currentTime = hostPlayingTime;
+            video.pause();
+            break;
+
+          case eventType.SET_DIFF_TIME:
+            diffTime = Number(message.diffTime) || 0;
+            localStorage.setItem("diffTime", String(diffTime));
+            break;
+
+          case eventType.SYNC_HOST_TIMESTAMP: {
+            const hostTimestamp = message.hostTimestamp;
+            document.getElementById("test").innerText = `
+              host time: ${hostTimestamp}
+              local time: ${Date.now()}
+              greater host: ${Date.now() - hostTimestamp}
+            `;
+            break;
+          }
+        }
       }
 
       function handleSubscribeClick() {
-        if (!pubnub) {
-          connectServer({
-            pubKey: queryStr.get("pubKey"),
-            subKey: queryStr.get("subKey"),
-            uuid: queryStr.get("uuid"),
-          });
-        }
-
-        pubnub.unsubscribeAll();
-        pubnub.subscribe({
-          channels: [queryStr.get("channel")],
-        });
-        document.getElementById(`subscribed-info`).innerText = `subscribed`;
-
-        // listener pubnub event
-        if (subscribed) {
+        const targetRoom = queryStr.get("channel") || queryStr.get("room");
+        if (!targetRoom) {
+          document.getElementById("subscribed-info").innerText =
+            "Missing ?channel=<room-id> in URL";
           return;
         }
 
-        pubnub.addListener({
-          message: function (msg) {
-            let video = document.getElementById("video");
-            let hostPlayingTime = msg.message.playingTime; // in second
-            const hostStandardTimestamp = msg.message.standardTimestamp;
-            const hostLocalTimestamp = msg.message.localTimestamp;
-            const diffTimeStampWithHostInMs = diffTime ?? 0;
-            // const adjustFollowHostTimestamp = Date.now() + diffTime; // This diffTime = 0 mean disabled
-            // const transferedTime =
-            //   (adjustFollowHostTimestamp - hostLocalTimestamp) / 1000;
-            // const shouldPlayingTime = hostPlayingTime + addtionalInSecond;
+        if (peer) {
+          peer.destroy();
+        }
 
-            const transferedTime =
-              (standardDate.getCurrentTime() +
-                diffTimeStampWithHostInMs -
-                hostStandardTimestamp) /
-              1000;
+        document.getElementById("subscribed-info").innerText =
+          `connecting to ${targetRoom}...`;
+        setActionStatus(`Connecting to host "${targetRoom}"...`);
 
-            const sendingTime =
-              StandardDate.calculateSendingTime(hostLocalTimestamp);
-            const shouldPlayingTime = hostPlayingTime + sendingTime / 1000;
+        peer = new Peer(PEER_CONFIG);
 
-            switch (msg.message.type) {
-              case eventType.TEST_DELAY:
-                const delayTime = hostStandardTimestamp - Date.now();
-                document.getElementById("delay-value").innerText =
-                  delayTime / 1000;
-                break;
+        peer.on("open", () => {
+          hostConn = peer.connect(targetRoom, { reliable: true });
 
-              case eventType.SYNC_VIDEO:
-                makeVideoTag(msg.message.src);
-                break;
+          hostConn.on("open", () => {
+            document.getElementById("subscribed-info").innerText =
+              `subscribed (${targetRoom})`;
+            setActionStatus(`Connected to host "${targetRoom}"`);
+          });
 
-              case eventType.PLAY:
-                if (!video) {
-                  console.log(`Missing video tag`);
-                  break;
-                }
+          hostConn.on("data", (data) => {
+            handleIncomingMessage(data);
+          });
 
-                video.currentTime = shouldPlayingTime;
-                video.play();
-                break;
+          hostConn.on("close", () => {
+            document.getElementById("subscribed-info").innerText =
+              `disconnected from ${targetRoom}`;
+            setActionStatus("Connection closed. Click Subscribe to reconnect.");
+          });
 
-              case eventType.SEEK:
-                if (!video) {
-                  console.log(`Missing video tag`);
-                  break;
-                }
-
-                video.currentTime = video.paused
-                  ? hostPlayingTime
-                  : shouldPlayingTime;
-                break;
-
-              case eventType.PAUSE:
-                if (!video) {
-                  console.log(`Missing video tag`);
-                  break;
-                }
-
-                video.currentTime = hostPlayingTime;
-                video.pause();
-                break;
-
-              case eventType.SET_DIFF_TIME:
-                diffTime = Number(msg.message.diffTime) ?? 0;
-                localStorage.setItem("diffTime", diffTime);
-                break;
-
-              case eventType.SET_HOST_URL:
-                hostUrl = msg.message.hostUrl;
-                localStorage.setItem("hostUrl", hostUrl);
-                wsClient.connect();
-                break;
-
-              case eventType.SYNC_HOST_TIMESTAMP:
-                const hostTimestamp = msg.message.hostTimestamp;
-                document.getElementById("test").innerText = `
-                        host time: ${hostTimestamp}
-                        local time: ${Date.now()}
-                        greater host: ${Date.now() - hostTimestamp}
-                      `;
-
-                break;
-            }
-          },
+          hostConn.on("error", (err) => {
+            console.error("Subscriber connection error:", err);
+            setActionStatus(`Connection error: ${err.type || err.message}`);
+          });
         });
-        subscribed = true;
+
+        peer.on("error", (err) => {
+          console.error("PeerJS subscriber error:", err);
+          document.getElementById("subscribed-info").innerText =
+            `error: ${err.type || err.message}`;
+          setActionStatus(`PeerJS error: ${err.type || err.message}`);
+        });
       }
 
       function testDelay() {
-        pubnub.publish({
-          channel,
-          message: {
-            type: eventType.TEST_DELAY,
-            timestamp: Date.now(),
-          },
+        broadcast({
+          type: eventType.TEST_DELAY,
+          localTimestamp: Date.now(),
+          timestamp: Date.now(),
         });
       }
 
       function emitSetDiffTime() {
-        const diffTime =
-          Number(document.getElementById("diff-time").value) || 0;
-        localStorage.setItem("diffTime", diffTime);
+        diffTime = Number(document.getElementById("diff-time").value) || 0;
+        localStorage.setItem("diffTime", String(diffTime));
 
-        pubnub.publish({
-          channel,
-          message: {
-            type: eventType.SET_DIFF_TIME,
-            diffTime,
-          },
+        broadcast({
+          type: eventType.SET_DIFF_TIME,
+          diffTime,
         });
       }
 
-      function emitHostUrl() {
-        hostUrl = document.getElementById("host-url").value;
-        localStorage.setItem("hostUrl", hostUrl);
-
-        if (pubnub) {
-          pubnub.publish({
-            channel,
-            message: {
-              type: eventType.SET_HOST_URL,
-              hostUrl,
-            },
-          });
-        }
-      }
-
-      function emitSyncServerTimestamp() {
-        wsClient.syncServerTimestamp();
-      }
-
       function addHostEvent() {
-        // add event for video
-        let video = document.getElementById("video");
+        const video = document.getElementById("video");
         if (!video) {
           console.log("missing video tag");
+          return;
         }
 
         video.onplay = function () {
           const playingTime = video.currentTime;
-
-          pubnub.publish({
-            channel,
-            message: {
-              type: eventType.PLAY,
-              playingTime,
-              localTimestamp: Date.now(),
-              standardTimestamp: standardDate.getCurrentTime(),
-            },
+          broadcast({
+            type: eventType.PLAY,
+            playingTime,
+            localTimestamp: Date.now(),
+            standardTimestamp: standardDate.getCurrentTime(),
           });
         };
 
         video.onpause = function () {
-          // in second decimal format: 22.54361
           const playingTime =
             video.currentTime +
             Number(document.getElementById("addtional-time").value || 0);
 
-          pubnub.publish({
-            channel: channel,
-            message: {
-              type: eventType.PAUSE,
-              playingTime,
-              localTimestamp: Date.now(),
-              timestamp: standardDate.getCurrentTime(),
-            },
+          broadcast({
+            type: eventType.PAUSE,
+            playingTime,
+            localTimestamp: Date.now(),
+            timestamp: standardDate.getCurrentTime(),
           });
         };
 
@@ -615,14 +535,11 @@
             video.currentTime +
             Number(document.getElementById("addtional-time").value || 0);
 
-          pubnub.publish({
-            channel: channel,
-            message: {
-              type: eventType.SEEK,
-              playingTime,
-              localTimestamp: Date.now(),
-              timestamp: standardDate.getCurrentTime(),
-            },
+          broadcast({
+            type: eventType.SEEK,
+            playingTime,
+            localTimestamp: Date.now(),
+            timestamp: standardDate.getCurrentTime(),
           });
         };
       }
@@ -638,8 +555,6 @@
         video.setAttribute("height", 300);
         video.setAttribute("playsinline", true);
         video.setAttribute("preload", "auto");
-        video.setAttribute("crossorigin", "anonymous");
-        // video.muted = true;
 
         vidContainer.appendChild(video);
 
@@ -648,21 +563,15 @@
           hls.loadSource(src);
           hls.attachMedia(video);
         } else {
-          const track = document.createElement("track");
-          track.kind = "subtitles";
-          track.label = "English";
-          track.srclang = "en";
-          track.src = `${src}.vtt`;
-          track.default = true;
-          video.appendChild(track);
-
           const source = document.createElement("source");
-          source.src = src; // replace with your actual video file URL
+          source.src = src;
           source.type = "video/mp4";
           video.appendChild(source);
           video.load();
         }
       }
+
+      init();
     </script>
   </body>
 </html>

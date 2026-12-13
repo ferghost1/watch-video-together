@@ -4,12 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Watch Video Together</title>
-    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest" defer></script>
     <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
-    <script
-      type="text/javascript"
-      src="https://cdnjs.cloudflare.com/ajax/libs/moment.js/2.24.0/moment.min.js"
-    ></script>
   </head>
   <style>
     .container {
@@ -156,6 +152,7 @@
         PAUSE: "PAUSE",
         SEEK: "SEEK",
         TEST_DELAY: "TEST_DELAY",
+        TEST_DELAY_PONG: "TEST_DELAY_PONG",
         SET_DIFF_TIME: "SET_DIFF_TIME",
         SYNC_HOST_TIMESTAMP: "SYNC_HOST_TIMESTAMP",
       };
@@ -181,15 +178,19 @@
       const queryStr = new URLSearchParams(window.location.search);
       const isHost = !!queryStr.get("host");
 
-      const hls = Hls.isSupported()
-        ? new Hls({
+      let hls = null;
+      function getHls() {
+        if (!hls && typeof Hls !== "undefined" && Hls.isSupported()) {
+          hls = new Hls({
             maxMaxBufferLength: 90,
             maxBufferLength: 90,
             startFragPrefetch: true,
             fragLoadingMaxRetry: 10,
             fragLoadingRetryDelay: 700,
-          })
-        : null;
+          });
+        }
+        return hls;
+      }
 
       function generateRoomId() {
         return "wvt-" + Math.random().toString(36).slice(2, 10);
@@ -313,6 +314,13 @@
             });
           });
 
+          conn.on("data", (data) => {
+            if (data && data.type === eventType.TEST_DELAY_PONG && typeof data.sentAt === "number") {
+              const rttMs = Date.now() - data.sentAt;
+              setActionStatus(`RTT to ${conn.peer}: ${rttMs} ms (one-way ~${(rttMs / 2).toFixed(1)} ms)`);
+            }
+          });
+
           conn.on("close", () => {
             connections.delete(conn);
             updatePeersInfo();
@@ -391,6 +399,12 @@
           case eventType.TEST_DELAY: {
             const delayMs = Date.now() - (message.localTimestamp || message.timestamp || Date.now());
             document.getElementById("delay-value").innerText = (delayMs / 1000).toFixed(3);
+            if (hostConn && hostConn.open) {
+              hostConn.send({
+                type: eventType.TEST_DELAY_PONG,
+                sentAt: message.localTimestamp || message.timestamp,
+              });
+            }
             break;
           }
 
@@ -402,7 +416,9 @@
 
           case eventType.PLAY:
             if (!video) break;
-            video.currentTime = shouldPlayingTime;
+            if (Math.abs(video.currentTime - shouldPlayingTime) > 0.35) {
+              video.currentTime = shouldPlayingTime;
+            }
             video.play().catch((err) => {
               console.warn("Autoplay blocked:", err);
               setActionStatus("Tap Play once to allow synced playback.");
@@ -411,12 +427,19 @@
 
           case eventType.SEEK:
             if (!video) break;
-            video.currentTime = video.paused ? hostPlayingTime : shouldPlayingTime;
+            {
+              const targetTime = video.paused ? hostPlayingTime : shouldPlayingTime;
+              if (Math.abs(video.currentTime - targetTime) > 0.25) {
+                video.currentTime = targetTime;
+              }
+            }
             break;
 
           case eventType.PAUSE:
             if (!video) break;
-            video.currentTime = hostPlayingTime;
+            if (Math.abs(video.currentTime - hostPlayingTime) > 0.25) {
+              video.currentTime = hostPlayingTime;
+            }
             video.pause();
             break;
 
@@ -506,6 +529,7 @@
         });
       }
 
+      let seekDebounceTimer = null;
       function addHostEvent() {
         const video = document.getElementById("video");
         if (!video) {
@@ -536,7 +560,7 @@
           });
         };
 
-        video.onseeking = function () {
+        const emitSeek = function () {
           const playingTime =
             video.currentTime +
             Number(document.getElementById("addtional-time").value || 0);
@@ -547,6 +571,19 @@
             localTimestamp: Date.now(),
             timestamp: standardDate.getCurrentTime(),
           });
+        };
+
+        video.onseeking = function () {
+          if (seekDebounceTimer) clearTimeout(seekDebounceTimer);
+          seekDebounceTimer = setTimeout(emitSeek, 150);
+        };
+
+        video.onseeked = function () {
+          if (seekDebounceTimer) {
+            clearTimeout(seekDebounceTimer);
+            seekDebounceTimer = null;
+          }
+          emitSeek();
         };
       }
 
@@ -571,9 +608,10 @@
         if (isLocalBlob || src.startsWith("blob:")) {
           video.src = src;
           video.load();
-        } else if (src.endsWith("m3u8") && hls) {
-          hls.loadSource(src);
-          hls.attachMedia(video);
+        } else if (src.endsWith("m3u8") && getHls()) {
+          const hlsInstance = getHls();
+          hlsInstance.loadSource(src);
+          hlsInstance.attachMedia(video);
         } else {
           const source = document.createElement("source");
           source.src = src;

@@ -229,25 +229,25 @@
         });
       }
 
-      let isHostEventAdded = false;
+      let currentBlobUrl = null;
       function init() {
         const picker = document.getElementById("video-picker");
         if (picker) {
           picker.addEventListener("change", (event) => {
             const file = event.target.files[0];
-            const videoPlayer = document.getElementById("video");
             if (!file) return;
 
-            if (videoPlayer.src && videoPlayer.src.startsWith("blob:")) {
-              URL.revokeObjectURL(videoPlayer.src);
+            if (currentBlobUrl) {
+              URL.revokeObjectURL(currentBlobUrl);
+              currentBlobUrl = null;
             }
 
             const objectUrl = URL.createObjectURL(file);
-            videoPlayer.src = objectUrl;
-            if (!isHostEventAdded) {
-              addHostEvent();
-              isHostEventAdded = true;
-            }
+            currentBlobUrl = objectUrl;
+
+            makeVideoTag(objectUrl, true);
+            addHostEvent();
+            setActionStatus(`Loaded local file: ${file.name}`);
           });
         }
 
@@ -361,7 +361,6 @@
 
         makeVideoTag(src);
         addHostEvent();
-        isHostEventAdded = true;
       }
 
       function handleSyncVideo() {
@@ -551,9 +550,13 @@
         };
       }
 
-      function makeVideoTag(src) {
+      function makeVideoTag(src, isLocalBlob = false) {
         const vidContainer = document.getElementById("video-container");
         vidContainer.innerText = "";
+
+        if (hls) {
+          hls.detachMedia();
+        }
 
         const video = document.createElement("video");
         video.setAttribute("id", "video");
@@ -565,8 +568,10 @@
 
         vidContainer.appendChild(video);
 
-        if (src.endsWith("m3u8") && hls) {
-          hls.detachMedia();
+        if (isLocalBlob || src.startsWith("blob:")) {
+          video.src = src;
+          video.load();
+        } else if (src.endsWith("m3u8") && hls) {
           hls.loadSource(src);
           hls.attachMedia(video);
         } else {

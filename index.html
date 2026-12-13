@@ -327,6 +327,13 @@
 
         peer.on("error", (err) => {
           console.error("PeerJS host error:", err);
+          if (err.type === "unavailable-id") {
+            const freshId = generateRoomId();
+            document.getElementById("channel").value = freshId;
+            setActionStatus(`Room "${channel}" is busy, switching to "${freshId}"...`);
+            makeChannel();
+            return;
+          }
           setActionStatus(`PeerJS error: ${err.type || err.message}`);
         });
       }

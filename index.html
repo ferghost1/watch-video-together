@@ -52,8 +52,10 @@
         Sync Video
       </button>
       <input type="file" id="video-picker" accept="video/*,.vtt,.srt" multiple />
-      <label for="subtitle-picker" style="margin-left: 8px">Subtitles (.vtt/.srt):</label>
-      <input type="file" id="subtitle-picker" accept=".vtt,.srt,text/vtt" multiple />
+      <button id="folder-picker-btn" type="button" style="margin-left: 8px">
+        Choose Local Folder
+      </button>
+      <select id="local-video-select" style="display: none; margin-left: 6px"></select>
     </div>
 
     <div id="subscriber-inputs" class="container">
@@ -234,12 +236,53 @@
 
       let currentBlobUrl = null;
       let currentSubtitleBlobUrls = [];
+      let localFolderFiles = [];
 
       function revokeSubtitleBlobUrls() {
         for (const url of currentSubtitleBlobUrls) {
           URL.revokeObjectURL(url);
         }
         currentSubtitleBlobUrls = [];
+      }
+
+      function stripExt(filename) {
+        return String(filename || "").replace(/\.[^.]+$/, "");
+      }
+
+      function stripResolutionSuffix(stem) {
+        return String(stem || "").replace(/(?:[-_](?:\d{3,4}p|\d{3,4}x\d{3,4}))$/i, "");
+      }
+
+      function findMatchingSubtitles(videoFilename, allFiles) {
+        const subFiles = allFiles.filter((f) => /\.(vtt|srt)$/i.test(f.name));
+        if (!subFiles.length) return [];
+
+        const stem = stripExt(videoFilename).toLowerCase();
+        const baseStem = stripResolutionSuffix(stem);
+        const prefixes = Array.from(new Set([stem, baseStem].filter(Boolean)));
+
+        const exactMatches = subFiles.filter((f) => {
+          const lower = f.name.toLowerCase();
+          return prefixes.some(
+            (p) =>
+              lower === `${p}.vtt` ||
+              lower === `${p}.srt` ||
+              lower.startsWith(`${p}.`)
+          );
+        });
+        if (exactMatches.length) return exactMatches;
+
+        // Fallback: match episode number (e.g. 03_480p.mp4 <-> tracker-s01e03.vi.vtt)
+        const epMatch =
+          baseStem.match(/(?:^|[^a-z0-9])s\d+e(\d+)(?:$|[^a-z0-9])/i) ||
+          baseStem.match(/^(\d{1,3})$/);
+        if (epMatch) {
+          const epNum = parseInt(epMatch[1], 10);
+          const epRe = new RegExp(`(?:^|[^a-z0-9])(?:s\\d+)?e0*${epNum}(?:$|[^a-z0-9])`, "i");
+          const epMatches = subFiles.filter((f) => epRe.test(stripExt(f.name)));
+          if (epMatches.length) return epMatches;
+        }
+        return [];
       }
 
       function inferSubtitleMeta(filename) {
@@ -310,13 +353,36 @@
           video.appendChild(track);
         });
 
-        // Ensure default track is active in Chrome's player UI
         setTimeout(() => {
           if (!video.textTracks) return;
           for (let i = 0; i < video.textTracks.length; i++) {
             video.textTracks[i].mode = i === defaultIdx ? "showing" : "hidden";
           }
         }, 50);
+      }
+
+      async function loadLocalVideoWithMatchedSubs(videoFile, candidateFiles) {
+        if (currentBlobUrl) {
+          URL.revokeObjectURL(currentBlobUrl);
+          currentBlobUrl = null;
+        }
+        revokeSubtitleBlobUrls();
+
+        const objectUrl = URL.createObjectURL(videoFile);
+        currentBlobUrl = objectUrl;
+
+        makeVideoTag(objectUrl, true);
+        addHostEvent();
+
+        const matchedSubs = findMatchingSubtitles(videoFile.name, candidateFiles);
+        if (matchedSubs.length) {
+          await attachLocalSubtitles(document.getElementById("video"), matchedSubs);
+          setActionStatus(
+            `Loaded local file: ${videoFile.name} + auto-loaded ${matchedSubs.length} subtitle(s) (${matchedSubs.map((f) => f.name).join(", ")})`
+          );
+        } else {
+          setActionStatus(`Loaded local file: ${videoFile.name}`);
+        }
       }
 
       function init() {
@@ -327,53 +393,67 @@
             if (!files.length) return;
 
             const isSub = (f) => /\.(vtt|srt)$/i.test(f.name);
-            const subFiles = files.filter(isSub);
             const videoFile = files.find((f) => !isSub(f));
-
             if (videoFile) {
-              if (currentBlobUrl) {
-                URL.revokeObjectURL(currentBlobUrl);
-                currentBlobUrl = null;
-              }
-              revokeSubtitleBlobUrls();
-
-              const objectUrl = URL.createObjectURL(videoFile);
-              currentBlobUrl = objectUrl;
-
-              makeVideoTag(objectUrl, true);
-              addHostEvent();
-              if (subFiles.length) {
-                await attachLocalSubtitles(document.getElementById("video"), subFiles);
-                setActionStatus(
-                  `Loaded local file: ${videoFile.name} + ${subFiles.length} subtitle(s)`
-                );
-              } else {
-                setActionStatus(`Loaded local file: ${videoFile.name}`);
-              }
-            } else if (subFiles.length) {
-              const video = document.getElementById("video");
-              if (video) {
-                await attachLocalSubtitles(video, subFiles);
-                setActionStatus(`Loaded ${subFiles.length} local subtitle(s)`);
-              }
+              const pool = [...files, ...localFolderFiles];
+              await loadLocalVideoWithMatchedSubs(videoFile, pool);
             }
           });
         }
 
-        const subPicker = document.getElementById("subtitle-picker");
-        if (subPicker) {
-          subPicker.addEventListener("change", async (event) => {
-            const subFiles = Array.from(event.target.files || []);
-            if (!subFiles.length) return;
-            const video = document.getElementById("video");
-            if (!video) {
-              setActionStatus("Load a video first before selecting subtitles.");
+        const folderBtn = document.getElementById("folder-picker-btn");
+        const videoSelect = document.getElementById("local-video-select");
+        if (folderBtn && videoSelect) {
+          folderBtn.addEventListener("click", async () => {
+            if (!window.showDirectoryPicker) {
+              setActionStatus("Folder picker requires Chrome/Edge. You can select video + subtitle files together in Choose Files.");
               return;
             }
-            await attachLocalSubtitles(video, subFiles);
-            setActionStatus(
-              `Loaded local subtitle(s): ${subFiles.map((f) => f.name).join(", ")}`
-            );
+            try {
+              const dirHandle = await window.showDirectoryPicker();
+              const files = [];
+              for await (const entry of dirHandle.values()) {
+                if (entry.kind === "file") {
+                  files.push(await entry.getFile());
+                }
+              }
+              localFolderFiles = files;
+              const videos = files
+                .filter((f) => /\.(mp4|mkv|webm|mov|m4v|ts)$/i.test(f.name))
+                .sort((a, b) => a.name.localeCompare(b.name));
+
+              videoSelect.innerHTML = "";
+              if (!videos.length) {
+                videoSelect.style.display = "none";
+                setActionStatus(`No video files found in folder "${dirHandle.name}".`);
+                return;
+              }
+              const placeholder = document.createElement("option");
+              placeholder.value = "";
+              placeholder.textContent = `-- Select movie in ${dirHandle.name} (${videos.length}) --`;
+              videoSelect.appendChild(placeholder);
+              videos.forEach((vf, idx) => {
+                const opt = document.createElement("option");
+                opt.value = String(idx);
+                const subCount = findMatchingSubtitles(vf.name, files).length;
+                opt.textContent = subCount ? `${vf.name} (${subCount} sub)` : vf.name;
+                videoSelect.appendChild(opt);
+              });
+              videoSelect.style.display = "inline-block";
+              videoSelect._videos = videos;
+              setActionStatus(`Loaded folder "${dirHandle.name}": ${videos.length} video(s). Pick a movie to auto-load matching subtitles.`);
+            } catch (err) {
+              if (err && err.name !== "AbortError") {
+                setActionStatus(`Folder picker error: ${err.message || err}`);
+              }
+            }
+          });
+
+          videoSelect.addEventListener("change", async () => {
+            const idx = Number(videoSelect.value);
+            const videos = videoSelect._videos || [];
+            if (videoSelect.value === "" || !videos[idx]) return;
+            await loadLocalVideoWithMatchedSubs(videos[idx], localFolderFiles);
           });
         }
 

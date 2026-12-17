@@ -792,6 +792,110 @@
         };
       }
 
+      function buildRemoteSubtitleCandidates(videoUrl) {
+        let parsed;
+        try {
+          parsed = new URL(videoUrl, window.location.href);
+        } catch (_) {
+          return [];
+        }
+        const path = parsed.pathname;
+        const slashIdx = path.lastIndexOf("/");
+        if (slashIdx === -1) return [];
+        const dirPath = path.slice(0, slashIdx + 1);
+        const filename = path.slice(slashIdx + 1);
+        const stem = stripExt(filename);
+        if (!stem) return [];
+        const baseStem = stripResolutionSuffix(stem);
+        const stems = Array.from(new Set([stem, baseStem].filter(Boolean)));
+
+        const specs = [
+          { suffix: ".vi.vtt", srclang: "vi", label: "Vietnamese" },
+          { suffix: ".en.vtt", srclang: "en", label: "English" },
+          { suffix: ".vtt", srclang: "en", label: "Subtitles" },
+        ];
+        const candidates = [];
+        const seen = new Set();
+        for (const spec of specs) {
+          for (const s of stems) {
+            const url = `${parsed.origin}${dirPath}${s}${spec.suffix}`;
+            if (seen.has(url)) continue;
+            seen.add(url);
+            candidates.push({ url, srclang: spec.srclang, label: spec.label });
+          }
+        }
+        return candidates;
+      }
+
+      async function attachRemoteSubtitles(video, videoUrl) {
+        if (!video || !videoUrl) return;
+        const candidates = buildRemoteSubtitleCandidates(videoUrl);
+        if (!candidates.length) return;
+
+        const fetched = await Promise.all(
+          candidates.map(async (cand) => {
+            try {
+              const res = await fetch(cand.url, { mode: "cors" });
+              if (!res.ok) return null;
+              const text = await res.text();
+              if (!text || !text.replace(/^\uFEFF/, "").trimStart().startsWith("WEBVTT")) {
+                return null;
+              }
+              return { ...cand, text };
+            } catch (_) {
+              return null;
+            }
+          })
+        );
+
+        // If video element was replaced while fetching, abort
+        if (!document.body.contains(video)) return;
+
+        // Deduplicate by language (keep highest-priority match per srclang)
+        const byLang = new Map();
+        for (const item of fetched) {
+          if (!item) continue;
+          if (!byLang.has(item.srclang)) {
+            byLang.set(item.srclang, item);
+          }
+        }
+        const found = Array.from(byLang.values());
+        if (!found.length) return;
+
+        for (const existing of Array.from(video.querySelectorAll("track[data-remote-sub='1']"))) {
+          existing.remove();
+        }
+        revokeSubtitleBlobUrls();
+
+        const defaultIdx = Math.max(
+          0,
+          found.findIndex((t) => t.srclang === "vi")
+        );
+
+        found.forEach((item, idx) => {
+          const blob = new Blob([item.text], { type: "text/vtt;charset=utf-8" });
+          const blobUrl = URL.createObjectURL(blob);
+          currentSubtitleBlobUrls.push(blobUrl);
+          const track = document.createElement("track");
+          track.kind = "subtitles";
+          track.src = blobUrl;
+          track.srclang = item.srclang;
+          track.label = item.label;
+          track.setAttribute("data-remote-sub", "1");
+          if (idx === defaultIdx) {
+            track.default = true;
+          }
+          video.appendChild(track);
+        });
+
+        setTimeout(() => {
+          if (!video.textTracks) return;
+          for (let i = 0; i < video.textTracks.length; i++) {
+            video.textTracks[i].mode = i === defaultIdx ? "showing" : "hidden";
+          }
+        }, 50);
+      }
+
       function makeVideoTag(src, isLocalBlob = false) {
         const vidContainer = document.getElementById("video-container");
         vidContainer.innerText = "";
@@ -817,12 +921,14 @@
           const hlsInstance = getHls();
           hlsInstance.loadSource(src);
           hlsInstance.attachMedia(video);
+          attachRemoteSubtitles(video, src);
         } else {
           const source = document.createElement("source");
           source.src = src;
           source.type = "video/mp4";
           video.appendChild(source);
           video.load();
+          attachRemoteSubtitles(video, src);
         }
       }
 

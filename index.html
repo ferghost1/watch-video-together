@@ -51,7 +51,9 @@
       <button id="sync-video" onclick="handleSyncVideo()" type="button">
         Sync Video
       </button>
-      <input type="file" id="video-picker" accept="video/*" />
+      <input type="file" id="video-picker" accept="video/*,.vtt,.srt" multiple />
+      <label for="subtitle-picker" style="margin-left: 8px">Subtitles (.vtt/.srt):</label>
+      <input type="file" id="subtitle-picker" accept=".vtt,.srt,text/vtt" multiple />
     </div>
 
     <div id="subscriber-inputs" class="container">
@@ -231,24 +233,147 @@
       }
 
       let currentBlobUrl = null;
+      let currentSubtitleBlobUrls = [];
+
+      function revokeSubtitleBlobUrls() {
+        for (const url of currentSubtitleBlobUrls) {
+          URL.revokeObjectURL(url);
+        }
+        currentSubtitleBlobUrls = [];
+      }
+
+      function inferSubtitleMeta(filename) {
+        const lower = String(filename || "").toLowerCase();
+        const langMap = {
+          vi: "Vietnamese",
+          vie: "Vietnamese",
+          en: "English",
+          eng: "English",
+          es: "Spanish",
+          fr: "French",
+          de: "German",
+          ja: "Japanese",
+          ko: "Korean",
+          zh: "Chinese",
+        };
+        const match = lower.match(/\.([a-z]{2,3})(?:-[a-z0-9]+)?\.(?:vtt|srt)$/);
+        if (match && langMap[match[1]]) {
+          return { srclang: match[1].slice(0, 2), label: langMap[match[1]] };
+        }
+        return { srclang: "en", label: filename.replace(/\.(vtt|srt)$/i, "") };
+      }
+
+      function srtToVtt(srtText) {
+        const normalized = srtText.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+        const converted = normalized.replace(
+          /(\d{2}:\d{2}:\d{2}),(\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}),(\d{3})/g,
+          "$1.$2.$3"
+        );
+        return "WEBVTT\n\n" + converted.trim() + "\n";
+      }
+
+      async function attachLocalSubtitles(video, subtitleFiles) {
+        if (!video || !subtitleFiles || !subtitleFiles.length) return;
+
+        for (const existing of Array.from(video.querySelectorAll("track[data-local-sub='1']"))) {
+          existing.remove();
+        }
+        revokeSubtitleBlobUrls();
+
+        const prepared = [];
+        for (const file of subtitleFiles) {
+          const text = await file.text();
+          const isSrt = file.name.toLowerCase().endsWith(".srt") && !text.trimStart().startsWith("WEBVTT");
+          const vttText = isSrt ? srtToVtt(text) : text;
+          const blob = new Blob([vttText], { type: "text/vtt;charset=utf-8" });
+          const blobUrl = URL.createObjectURL(blob);
+          currentSubtitleBlobUrls.push(blobUrl);
+          const meta = inferSubtitleMeta(file.name);
+          prepared.push({ file, blobUrl, ...meta });
+        }
+
+        const defaultIdx = Math.max(
+          0,
+          prepared.findIndex((t) => t.srclang === "vi")
+        );
+
+        prepared.forEach((item, idx) => {
+          const track = document.createElement("track");
+          track.kind = "subtitles";
+          track.src = item.blobUrl;
+          track.srclang = item.srclang;
+          track.label = item.label;
+          track.setAttribute("data-local-sub", "1");
+          if (idx === defaultIdx) {
+            track.default = true;
+          }
+          video.appendChild(track);
+        });
+
+        // Ensure default track is active in Chrome's player UI
+        setTimeout(() => {
+          if (!video.textTracks) return;
+          for (let i = 0; i < video.textTracks.length; i++) {
+            video.textTracks[i].mode = i === defaultIdx ? "showing" : "hidden";
+          }
+        }, 50);
+      }
+
       function init() {
         const picker = document.getElementById("video-picker");
         if (picker) {
-          picker.addEventListener("change", (event) => {
-            const file = event.target.files[0];
-            if (!file) return;
+          picker.addEventListener("change", async (event) => {
+            const files = Array.from(event.target.files || []);
+            if (!files.length) return;
 
-            if (currentBlobUrl) {
-              URL.revokeObjectURL(currentBlobUrl);
-              currentBlobUrl = null;
+            const isSub = (f) => /\.(vtt|srt)$/i.test(f.name);
+            const subFiles = files.filter(isSub);
+            const videoFile = files.find((f) => !isSub(f));
+
+            if (videoFile) {
+              if (currentBlobUrl) {
+                URL.revokeObjectURL(currentBlobUrl);
+                currentBlobUrl = null;
+              }
+              revokeSubtitleBlobUrls();
+
+              const objectUrl = URL.createObjectURL(videoFile);
+              currentBlobUrl = objectUrl;
+
+              makeVideoTag(objectUrl, true);
+              addHostEvent();
+              if (subFiles.length) {
+                await attachLocalSubtitles(document.getElementById("video"), subFiles);
+                setActionStatus(
+                  `Loaded local file: ${videoFile.name} + ${subFiles.length} subtitle(s)`
+                );
+              } else {
+                setActionStatus(`Loaded local file: ${videoFile.name}`);
+              }
+            } else if (subFiles.length) {
+              const video = document.getElementById("video");
+              if (video) {
+                await attachLocalSubtitles(video, subFiles);
+                setActionStatus(`Loaded ${subFiles.length} local subtitle(s)`);
+              }
             }
+          });
+        }
 
-            const objectUrl = URL.createObjectURL(file);
-            currentBlobUrl = objectUrl;
-
-            makeVideoTag(objectUrl, true);
-            addHostEvent();
-            setActionStatus(`Loaded local file: ${file.name}`);
+        const subPicker = document.getElementById("subtitle-picker");
+        if (subPicker) {
+          subPicker.addEventListener("change", async (event) => {
+            const subFiles = Array.from(event.target.files || []);
+            if (!subFiles.length) return;
+            const video = document.getElementById("video");
+            if (!video) {
+              setActionStatus("Load a video first before selecting subtitles.");
+              return;
+            }
+            await attachLocalSubtitles(video, subFiles);
+            setActionStatus(
+              `Loaded local subtitle(s): ${subFiles.map((f) => f.name).join(", ")}`
+            );
           });
         }
 
